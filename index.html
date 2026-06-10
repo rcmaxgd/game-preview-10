@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<title>Zombie Apocalypse</title>
+
+<style>
+body{margin:0;overflow:hidden;background:black;font-family:Arial;}
+#hud{position:absolute;top:10px;left:10px;color:white;font-size:20px;}
+#crosshair{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:white;font-size:30px;}
+#healthContainer{position:absolute;bottom:20px;right:20px;width:220px;height:25px;background:#222;border:2px solid white;}
+#healthBar{height:100%;width:100%;background:limegreen;}
+#minimap{position:absolute;top:10px;right:10px;width:150px;height:150px;background:rgba(0,0,0,0.6);border:2px solid white;}
+</style>
+</head>
+<body>
+
+<div id="hud">
+🏆 Score: <span id="score">0</span><br>
+🔫 Ammo: <span id="ammo">10</span>
+</div>
+
+<div id="crosshair">+</div>
+<canvas id="minimap"></canvas>
+
+<div id="healthContainer">
+<div id="healthBar"></div>
+</div>
+
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js";
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+
+const camera = new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.1,1000);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+document.body.appendChild(renderer.domElement);
+
+camera.position.set(0,2,0);
+
+// LIGHT
+scene.add(new THREE.AmbientLight(0xffffff,1.2));
+const sun = new THREE.DirectionalLight(0xffffff,2);
+sun.position.set(50,100,50);
+scene.add(sun);
+
+// GROUND
+const ground = new THREE.Mesh(
+new THREE.PlaneGeometry(500,500),
+new THREE.MeshStandardMaterial({color:0x88aa88})
+);
+ground.rotation.x = -Math.PI/2;
+scene.add(ground);
+
+// BUILDINGS + STAIRS
+const buildings = [];
+const stairs = [];
+
+for(let i=0;i<80;i++){
+const w = 5+Math.random()*10;
+const h = 10+Math.random()*30;
+const d = 5+Math.random()*10;
+
+const building = new THREE.Mesh(
+new THREE.BoxGeometry(w,h,d),
+new THREE.MeshStandardMaterial({color:0x777777})
+);
+
+building.position.set((Math.random()-0.5)*250,h/2,(Math.random()-0.5)*250);
+scene.add(building);
+buildings.push(building);
+
+// 40% chance stairs
+if(Math.random()<0.4){
+const stair = new THREE.Mesh(
+new THREE.BoxGeometry(3,h/2,6),
+new THREE.MeshStandardMaterial({color:0xaaaaaa})
+);
+
+stair.position.set(
+building.position.x + w/2 + 2,
+h/4,
+building.position.z
+);
+
+scene.add(stair);
+stairs.push(stair);
+}
+}
+
+// ZOMBIES
+const zombies = [];
+function spawnZombie(){
+const z = new THREE.Mesh(
+new THREE.BoxGeometry(2,4,2),
+new THREE.MeshStandardMaterial({color:0xaa0000})
+);
+z.position.set((Math.random()-0.5)*100,2,(Math.random()-0.5)*100);
+scene.add(z);
+zombies.push(z);
+}
+for(let i=0;i<15;i++) spawnZombie();
+
+// GUN
+const gun = new THREE.Mesh(
+new THREE.BoxGeometry(0.5,0.3,1),
+new THREE.MeshStandardMaterial({color:0x222222})
+);
+gun.position.set(0.5,-0.5,-1);
+camera.add(gun);
+scene.add(camera);
+
+// GAME VARS
+let ammo=10, score=0, hp=100;
+let bullets=[];
+
+// INPUT
+const keys={};
+document.addEventListener("keydown",e=>keys[e.key.toLowerCase()]=true);
+document.addEventListener("keyup",e=>keys[e.key.toLowerCase()]=false);
+
+// LOOK
+let yaw=0,pitch=0;
+document.addEventListener("mousemove",e=>{
+yaw-=e.movementX*0.002;
+pitch-=e.movementY*0.002;
+pitch=Math.max(-Math.PI/2,Math.min(Math.PI/2,pitch));
+camera.rotation.order="YXZ";
+camera.rotation.y=yaw;
+camera.rotation.x=pitch;
+});
+
+document.body.onclick=()=>document.body.requestPointerLock();
+
+// SHOOT
+let lastShot=0;
+document.addEventListener("click",()=>{
+if(ammo<=0) return;
+if(Date.now()-lastShot<150) return;
+lastShot=Date.now();
+
+ammo--;
+document.getElementById("ammo").textContent=ammo;
+
+const b=new THREE.Mesh(new THREE.SphereGeometry(0.15),
+new THREE.MeshBasicMaterial({color:0xffff00}));
+
+b.position.copy(camera.position);
+b.velocity=new THREE.Vector3();
+camera.getWorldDirection(b.velocity);
+b.velocity.multiplyScalar(2);
+
+scene.add(b);
+bullets.push(b);
+});
+
+// RELOAD
+document.addEventListener("keydown",e=>{
+if(e.key==="r"){ammo=10;document.getElementById("ammo").textContent=ammo;}
+});
+
+// DASH
+let dashCooldown=0;
+function dash(){
+if(dashCooldown>0) return;
+
+const dir=new THREE.Vector3();
+camera.getWorldDirection(dir);
+dir.y=0;
+dir.normalize();
+
+camera.position.add(dir.multiplyScalar(5));
+dashCooldown=60;
+}
+
+document.addEventListener("keydown",e=>{
+if(e.key==="q") dash();
+});
+
+// PHYSICS
+let velocityY=0, gravity=-0.01;
+
+// COLLISION
+function getBox(obj){
+return new THREE.Box3().setFromObject(obj);
+}
+
+// MOVEMENT
+function movePlayer(){
+let speed = keys["shift"]?0.5:0.25;
+
+const forward=new THREE.Vector3();
+camera.getWorldDirection(forward);
+forward.y=0; forward.normalize();
+
+const right=new THREE.Vector3().crossVectors(forward,new THREE.Vector3(0,1,0));
+
+let move=new THREE.Vector3();
+if(keys["w"]) move.add(forward);
+if(keys["s"]) move.sub(forward);
+if(keys["a"]) move.sub(right);
+if(keys["d"]) move.add(right);
+
+move.normalize().multiplyScalar(speed);
+camera.position.add(move);
+
+// gravity
+velocityY+=gravity;
+camera.position.y+=velocityY;
+
+// ground
+if(camera.position.y<=2){
+camera.position.y=2;
+velocityY=0;
+}
+
+// ROOF + STAIRS
+buildings.forEach(b=>{
+const box=getBox(b);
+if(camera.position.x>box.min.x && camera.position.x<box.max.x &&
+camera.position.z>box.min.z && camera.position.z<box.max.z){
+if(camera.position.y < box.max.y+2){
+camera.position.y = box.max.y+2;
+velocityY=0;
+}
+}
+});
+
+stairs.forEach(s=>{
+const box=getBox(s);
+if(box.containsPoint(camera.position)){
+velocityY=0;
+}
+});
+
+if(keys[" "] && velocityY===0){
+velocityY=0.2;
+}
+}
+
+// HEALTH
+function updateHealth(){
+const bar=document.getElementById("healthBar");
+bar.style.width=hp+"%";
+bar.style.background=hp>60?"lime":hp>30?"orange":"red";
+}
+
+// MINIMAP
+const ctx=document.getElementById("minimap").getContext("2d");
+
+// LOOP
+function animate(){
+requestAnimationFrame(animate);
+
+movePlayer();
+if(dashCooldown>0) dashCooldown--;
+
+// bullets
+for(let i=bullets.length-1;i>=0;i--){
+const b=bullets[i];
+b.position.add(b.velocity);
+
+for(let z=zombies.length-1;z>=0;z--){
+if(b.position.distanceTo(zombies[z].position)<2){
+scene.remove(zombies[z]);
+scene.remove(b);
+zombies.splice(z,1);
+bullets.splice(i,1);
+score++;
+document.getElementById("score").textContent=score;
+spawnZombie();
+break;
+}
+}
+}
+
+// zombies
+zombies.forEach(z=>{
+// cannot climb roofs
+if(camera.position.y>5) return;
+
+const dir=camera.position.clone().sub(z.position).normalize();
+z.position.add(dir.multiplyScalar(0.03));
+
+if(z.position.distanceTo(camera.position)<2){
+hp-=0.05;
+updateHealth();
+if(hp<=0){
+alert("GAME OVER\nScore: "+score);
+location.reload();
+}
+}
+});
+
+// minimap
+ctx.fillStyle="black";
+ctx.fillRect(0,0,150,150);
+
+ctx.fillStyle="blue";
+ctx.fillRect(75,75,5,5);
+
+ctx.fillStyle="red";
+zombies.forEach(z=>{
+ctx.fillRect(75+z.position.x*0.3,75+z.position.z*0.3,3,3);
+});
+
+renderer.render(scene,camera);
+}
+
+animate();
+
+window.onresize=()=>{
+camera.aspect=innerWidth/innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(innerWidth,innerHeight);
+};
+</script>
+</body>
+</html>
